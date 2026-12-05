@@ -1,0 +1,6 @@
+{
+  "appId": "com.molsketch.lite",
+  "appName": "MolSketch",
+  "webDir": "www",
+  "server": { "androidScheme": "https" }
+}
