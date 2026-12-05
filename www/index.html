@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#0f2b2e">
+<title>MolSketch</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+  <header id="top">
+    <button id="b-undo" aria-label="Undo">&#8630;</button>
+    <button id="b-redo" aria-label="Redo">&#8631;</button>
+    <span id="brand">MolSketch</span>
+    <button id="b-lib" class="txt">Library</button>
+    <button id="b-export" class="txt accent">Export</button>
+    <button id="b-more" aria-label="Menu">&#8942;</button>
+  </header>
+  <main id="stage">
+    <svg id="canvas" xmlns="http://www.w3.org/2000/svg"><g id="world"></g><g id="overlay"></g></svg>
+    <div id="info"></div>
+    <div id="zoom">
+      <button id="b-zin" aria-label="Zoom in">+</button>
+      <button id="b-zout" aria-label="Zoom out">&minus;</button>
+      <button id="b-fit" aria-label="Fit to screen">&#9635;</button>
+    </div>
+  </main>
+  <section id="opts"></section>
+  <nav id="tools"></nav>
+  <footer id="foot">All rights reserved &copy; Ganesh Eknath Raykar</footer>
+</div>
+<div id="modal" hidden><div id="sheet"><div id="sheet-head"><b id="sheet-title"></b><button id="sheet-x" aria-label="Close">&#10005;</button></div><div id="sheet-body"></div></div></div>
+<input type="file" id="file" accept=".json,.mol,.sdf,.txt" hidden>
+<div id="toast" hidden></div>
+<script src="chem.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
