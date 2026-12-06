@@ -15,6 +15,10 @@ jobs:
         with:
           node-version: 20
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -27,6 +31,11 @@ jobs:
         run: |
           if [ ! -d android ]; then npx cap add android; fi
           npx cap sync android
+
+      - name: Apply app icon (assets/icon.png)
+        run: |
+          pip install pillow
+          python3 tools/make_icons.py
 
       - name: Build debug APK
         working-directory: android
