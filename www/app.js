@@ -7,7 +7,7 @@
 
   var KEY_CUR = 'molsketch.current', KEY_LIB = 'molsketch.library', KEY_SET = 'molsketch.settings', KEY_META = 'molsketch.meta';
   var mol = C.newMol(), view = { x: 0, y: 0, k: 1 };
-  var tool = 'bond', bondKey = 'single', ringKey = '6', element = 'C', sel = null, selMode = 'pan';
+  var tool = 'bond', bondKey = 'single', ringKey = '6', element = 'C', sel = null, selMode = 'pan', chargeVal = 1;
   var cur = { id: null, name: '' }, dirty = false;
   var undoStack = [], redoStack = [];
   var settings = { color: false, transparent: false, scale: 3, view: 'skel' };
@@ -186,7 +186,14 @@
       all.onclick = selectAll; dup.onclick = duplicateSel; del.onclick = deleteSelected;
       o.appendChild(all); o.appendChild(dup); o.appendChild(del);
     }
-    if (tool === 'charge') hint('Tap an atom: +1, then \u22121, then neutral');
+    if (tool === 'charge') {
+      [-4, -3, -2, -1, 0, 1, 2, 3, 4].forEach(function (q) {
+        var lab = q === 0 ? '0' : (q > 0 ? '+' : '\u2212') + Math.abs(q);
+        var b = el('button', { class: chargeVal === q ? 'on' : '', title: q === 0 ? 'Neutral' : 'Charge ' + lab }, lab);
+        b.onclick = function () { chargeVal = q; buildOpts(); }; o.appendChild(b);
+      });
+      hint('Pick a charge, tap an atom to apply it (tap again to remove). 0 = neutral');
+    }
     if (tool === 'erase') hint('Tap an atom or a bond to remove it');
     if (tool === 'bond') {
       Object.keys(BONDS).forEach(function (k) {
@@ -284,7 +291,7 @@
       mutate(function () { if (a) { a.el = element; } else C.addAtom(mol, d.w.x, d.w.y, element); }); return;
     }
     if (tool === 'charge') {
-      if (!a) return; mutate(function () { var q = a.q || 0; a.q = q === 0 ? 1 : q === 1 ? -1 : 0; }); return;
+      if (!a) return; mutate(function () { a.q = (a.q || 0) === chargeVal ? 0 : chargeVal; }); return;
     }
     if (tool === 'erase') {
       if (a) mutate(function () { C.removeAtom(mol, a.id); }); else if (k) mutate(function () { C.removeBond(mol, k.id); });
