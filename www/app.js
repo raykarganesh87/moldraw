@@ -5,16 +5,18 @@
   var $ = function (s) { return document.querySelector(s); };
   var svg = $('#canvas'), world = $('#world'), overlay = $('#overlay');
 
-  var KEY_CUR = 'molsketch.current', KEY_LIB = 'molsketch.library', KEY_SET = 'molsketch.settings';
+  var KEY_CUR = 'molsketch.current', KEY_LIB = 'molsketch.library', KEY_SET = 'molsketch.settings', KEY_META = 'molsketch.meta';
   var mol = C.newMol(), view = { x: 0, y: 0, k: 1 };
-  var tool = 'bond', bondKey = 'single', ringKey = '6', element = 'C', sel = null;
+  var tool = 'bond', bondKey = 'single', ringKey = '6', element = 'C', sel = null, selMode = 'pan';
+  var cur = { id: null, name: '' }, dirty = false;
   var undoStack = [], redoStack = [];
-  var settings = { color: false, transparent: false, scale: 3 };
+  var settings = { color: false, transparent: false, scale: 3, view: 'skel' };
 
   var BONDS = {
     single: { o: 1, s: 0 }, double: { o: 2, s: 0 }, triple: { o: 3, s: 0 }, wedge: { o: 1, s: 1 }, dash: { o: 1, s: 2 }
   };
-  var RINGS = { '3': { n: 3 }, '4': { n: 4 }, '5': { n: 5 }, '6': { n: 6 }, '7': { n: 7 }, '8': { n: 8 }, 'ph': { n: 6, ar: true } };
+  var RINGS = { '3': { n: 3 }, '4': { n: 4 }, '5': { n: 5 }, '6': { n: 6 }, '7': { n: 7 }, '8': { n: 8 }, 'ph': { n: 6, ar: true },
+    chair: { tpl: true, name: 'Chair' }, chairf: { tpl: true, name: 'Chair (ring-flipped)' }, boat: { tpl: true, name: 'Boat' } };
   var ELEMENTS = ['C', 'N', 'O', 'S', 'P', 'F', 'Cl', 'Br', 'I', 'H', 'B', 'Si'];
   var TOOLS = [
     ['select', '\u2196', 'Select'], ['bond', '\u2571', 'Bond'], ['atom', 'A', 'Atom'], ['ring', '\u2B21', 'Ring'],
@@ -26,13 +28,13 @@
   function lsSet(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch (e) { return false; } }
   var saveTimer = null;
   function autosave() { clearTimeout(saveTimer); saveTimer = setTimeout(flushSave, 250); }
-  function flushSave() { clearTimeout(saveTimer); lsSet(KEY_CUR, mol); }
+  function flushSave() { clearTimeout(saveTimer); lsSet(KEY_CUR, mol); lsSet(KEY_META, { id: cur.id, name: cur.name, dirty: dirty }); }
   window.addEventListener('pagehide', flushSave);
   document.addEventListener('visibilitychange', function () { if (document.hidden) flushSave(); });
 
   /* ---------- history ---------- */
   function checkpoint() { undoStack.push(JSON.stringify(mol)); if (undoStack.length > 100) undoStack.shift(); redoStack = []; }
-  function changed() { autosave(); render(); }
+  function changed() { dirty = true; autosave(); render(); }
   function mutate(fn) { checkpoint(); fn(); changed(); }
   function undo() {
     if (!undoStack.length) return;
@@ -97,18 +99,40 @@
     var tr = 'translate(' + view.x + ' ' + view.y + ') scale(' + view.k + ')';
     world.setAttribute('transform', tr); overlay.setAttribute('transform', tr);
     var h = '';
+    selClean();
     if (sel) {
-      if (sel.type === 'atom') { var a = C.getAtom(mol, sel.id); if (a) h += '<circle cx="' + a.x + '" cy="' + a.y + '" r="15" fill="rgba(30,120,255,.22)"/>'; else sel = null; }
-      else { var k = C.getBond(mol, sel.id); if (k) { var p = C.getAtom(mol, k.a), q = C.getAtom(mol, k.b); h += '<line x1="' + p.x + '" y1="' + p.y + '" x2="' + q.x + '" y2="' + q.y + '" stroke="rgba(30,120,255,.28)" stroke-width="13" stroke-linecap="round"/>'; } else sel = null; }
+      var as = {}, bs = {};
+      sel.atoms.forEach(function (id) { as[id] = 1; });
+      sel.bonds.forEach(function (id) { bs[id] = 1; });
+      mol.bonds.forEach(function (k) {
+        if (bs[k.id] || (as[k.a] && as[k.b])) {
+          var p = C.getAtom(mol, k.a), q = C.getAtom(mol, k.b);
+          h += '<line x1="' + p.x + '" y1="' + p.y + '" x2="' + q.x + '" y2="' + q.y + '" stroke="rgba(30,120,255,.28)" stroke-width="13" stroke-linecap="round"/>';
+        }
+      });
+      sel.atoms.forEach(function (id) { var a = C.getAtom(mol, id); h += '<circle cx="' + a.x + '" cy="' + a.y + '" r="15" fill="rgba(30,120,255,.22)"/>'; });
     }
-    world.innerHTML = h + C.markup(mol, { color: settings.color });
+    world.innerHTML = h + C.markup(mol, { color: settings.color, model: settings.view === 'ball' });
     updateInfo();
     $('#b-undo').disabled = !undoStack.length; $('#b-redo').disabled = !redoStack.length;
+    updateDocName();
   }
   function updateInfo() {
     var fi = C.formulaInfo(mol);
     $('#info').innerHTML = fi.empty ? '<small>Pick Bond and tap or drag on the canvas</small>' :
       fi.html + ' &nbsp;<small>MW ' + fi.mass.toFixed(2) + '</small>';
+  }
+  function showRect(a, b) {
+    overlay.innerHTML = '<rect x="' + Math.min(a.x, b.x) + '" y="' + Math.min(a.y, b.y) + '" width="' + Math.abs(a.x - b.x) + '" height="' + Math.abs(a.y - b.y) + '" fill="rgba(30,120,255,.10)" stroke="#1e78ff" stroke-width="1.5" stroke-dasharray="6 4"/>';
+  }
+  function selClean() {
+    if (!sel) return;
+    sel.atoms = sel.atoms.filter(function (id) { return C.getAtom(mol, id); });
+    sel.bonds = sel.bonds.filter(function (id) { return C.getBond(mol, id); });
+    if (!sel.atoms.length && !sel.bonds.length) sel = null;
+  }
+  function updateDocName() {
+    $('#docname').textContent = (cur.name || 'Untitled drawing') + (dirty && mol.atoms.length ? ' \u2022 unsaved changes' : '');
   }
   function showPreview(p) {
     overlay.innerHTML = p ? '<line x1="' + p.x1 + '" y1="' + p.y1 + '" x2="' + p.x2 + '" y2="' + p.y2 + '" stroke="#1e78ff" stroke-width="2" stroke-dasharray="5 4" stroke-linecap="round"/>' +
@@ -127,6 +151,14 @@
   }
   function ringIcon(key) {
     var r = RINGS[key], n = r.n, pts = [], i;
+    if (r.tpl) {
+      var t = C.templateCoords(key), xs = t.pts.map(function (p) { return p[0]; }), ys = t.pts.map(function (p) { return p[1]; });
+      var x0 = Math.min.apply(null, xs), x1 = Math.max.apply(null, xs), y0 = Math.min.apply(null, ys), y1 = Math.max.apply(null, ys), sc = 34 / Math.max(x1 - x0, y1 - y0);
+      var q = t.pts.map(function (p) { return [((p[0] - x0) * sc + 3).toFixed(1), ((p[1] - y0) * sc + 3 + (34 - (y1 - y0) * sc) / 2).toFixed(1)]; });
+      var b2 = (t.bold + 1) % 6;
+      return '<svg width="40" height="30" viewBox="0 0 40 36" fill="none" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><polygon points="' + q.map(function (p) { return p.join(','); }).join(' ') +
+        '"/><line x1="' + q[t.bold][0] + '" y1="' + q[t.bold][1] + '" x2="' + q[b2][0] + '" y2="' + q[b2][1] + '" stroke-width="4.2"/></svg>';
+    }
     for (i = 0; i < n; i++) { var a = -Math.PI / 2 + 2 * Math.PI * i / n; pts.push((15 + 12 * Math.cos(a)).toFixed(1) + ',' + (15 + 12 * Math.sin(a)).toFixed(1)); }
     return '<svg width="30" height="30" viewBox="0 0 30 30" fill="none" stroke-width="2" stroke-linejoin="round"><polygon points="' + pts.join(' ') + '"/>' +
       (r.ar ? '<circle cx="15" cy="15" r="6"/>' : '') + '</svg>';
@@ -145,7 +177,15 @@
   function buildOpts() {
     var o = $('#opts'); o.innerHTML = '';
     function hint(t) { o.appendChild(el('span', { class: 'hint' }, t)); }
-    if (tool === 'select') hint('Tap to select \u00B7 drag an atom to move it \u00B7 drag empty space to pan \u00B7 pinch to zoom');
+    if (tool === 'select') {
+      var seg = el('div', { class: 'seg' }), bp = el('button', { class: selMode === 'pan' ? 'on' : '' }, 'Pan'), bb = el('button', { class: selMode === 'box' ? 'on' : '' }, 'Box');
+      bp.onclick = function () { selMode = 'pan'; buildOpts(); toast('Drag on empty space to pan'); };
+      bb.onclick = function () { selMode = 'box'; buildOpts(); toast('Drag on empty space to select an area'); };
+      seg.appendChild(bp); seg.appendChild(bb); o.appendChild(seg);
+      var all = el('button', null, 'Select all'), dup = el('button', null, 'Duplicate'), del = el('button', { class: 'danger' }, 'Delete');
+      all.onclick = selectAll; dup.onclick = duplicateSel; del.onclick = deleteSelected;
+      o.appendChild(all); o.appendChild(dup); o.appendChild(del);
+    }
     if (tool === 'charge') hint('Tap an atom: +1, then \u22121, then neutral');
     if (tool === 'erase') hint('Tap an atom or a bond to remove it');
     if (tool === 'bond') {
@@ -171,18 +211,35 @@
     }
     if (tool === 'ring') {
       Object.keys(RINGS).forEach(function (k) {
-        var b = el('button', { class: ringKey === k ? 'on' : '', title: k === 'ph' ? 'Benzene' : 'Ring of ' + k }, ringIcon(k));
+        var b = el('button', { class: ringKey === k ? 'on' : '', title: k === 'ph' ? 'Benzene' : RINGS[k].tpl ? RINGS[k].name : 'Ring of ' + k }, ringIcon(k));
         b.onclick = function () { ringKey = k; buildOpts(); }; o.appendChild(b);
       });
-      hint('Tap empty space, an atom, or a bond to fuse');
+      hint(RINGS[ringKey].tpl ? 'Tap empty space to place it, then add bonds from its atoms' : 'Tap empty space, an atom, or a bond to fuse');
     }
   }
 
   /* ---------- editing actions ---------- */
+  function selectAll() {
+    if (!mol.atoms.length) { toast('Canvas is empty'); return; }
+    sel = { atoms: mol.atoms.map(function (x) { return x.id; }), bonds: mol.bonds.map(function (k) { return k.id; }) };
+    render(); toast('Selected everything \u2013 tap Delete to remove it, or drag to move it');
+  }
   function deleteSelected() {
-    if (!sel) { toast('Use Select, then tap an atom or bond'); return; }
-    var s = sel; sel = null;
-    mutate(function () { if (s.type === 'atom') C.removeAtom(mol, s.id); else C.removeBond(mol, s.id); });
+    selClean();
+    if (!sel) { toast('Select something first: tap it, drag a box, or use Select all'); return; }
+    var s2 = sel; sel = null;
+    mutate(function () { s2.bonds.forEach(function (id) { C.removeBond(mol, id); }); s2.atoms.forEach(function (id) { C.removeAtom(mol, id); }); });
+  }
+  function duplicateSel() {
+    selClean();
+    if (!sel || !sel.atoms.length) { toast('Select atoms first'); return; }
+    var old = sel, map = {};
+    mutate(function () {
+      var ns = { atoms: [], bonds: [] };
+      old.atoms.forEach(function (id) { var a = C.getAtom(mol, id), n = C.addAtom(mol, a.x + L, a.y + L, a.el); n.q = a.q || 0; map[id] = n.id; ns.atoms.push(n.id); });
+      mol.bonds.slice().forEach(function (k) { if (map[k.a] && map[k.b]) { var nb = C.addBond(mol, map[k.a], map[k.b], k.o, k.s); ns.bonds.push(nb.id); } });
+      sel = ns;
+    });
   }
   function tapBondOnBond(k) {
     var bt = BONDS[bondKey];
@@ -221,7 +278,7 @@
   }
   function doTap(d) {
     var a = d.atomId ? C.getAtom(mol, d.atomId) : null, k = d.bondId ? C.getBond(mol, d.bondId) : null;
-    if (tool === 'select') { sel = a ? { type: 'atom', id: a.id } : k ? { type: 'bond', id: k.id } : null; render(); return; }
+    if (tool === 'select') { sel = a ? { atoms: [a.id], bonds: [] } : k ? { atoms: [], bonds: [k.id] } : null; render(); return; }
     if (tool === 'bond') { if (k) tapBondOnBond(k); return; }
     if (tool === 'atom') {
       mutate(function () { if (a) { a.el = element; } else C.addAtom(mol, d.w.x, d.w.y, element); }); return;
@@ -235,6 +292,7 @@
     }
     if (tool === 'ring') {
       var r = RINGS[ringKey];
+      if (r.tpl) { mutate(function () { C.templateFree(mol, ringKey, d.w.x, d.w.y); }); return; }
       mutate(function () {
         if (a) C.ringOnAtom(mol, r.n, a.id, r.ar); else if (k) C.ringOnBond(mol, r.n, k.id, r.ar); else C.ringFree(mol, r.n, d.w.x, d.w.y, r.ar);
       });
@@ -258,7 +316,13 @@
     var ha = C.atomAt(mol, w.x, w.y, Math.max(12, 20 / view.k));
     var hb = ha ? null : C.bondAt(mol, w.x, w.y, Math.max(8, 12 / view.k));
     drag = { cx: e.clientX, cy: e.clientY, vx: view.x, vy: view.y, w: w, atomId: ha ? ha.id : 0, bondId: hb ? hb.id : 0, moved: false, mode: 'tap' };
-    if (tool === 'select') { if (ha) { drag.mode = 'move'; drag.ox = w.x - ha.x; drag.oy = w.y - ha.y; } else drag.mode = 'pan'; }
+    if (tool === 'select') {
+      if (ha) {
+        drag.mode = 'move'; selClean();
+        drag.group = (sel && sel.atoms.indexOf(ha.id) >= 0) ? sel.atoms.slice() : [ha.id]; drag.orig = {};
+        drag.group.forEach(function (id) { var q = C.getAtom(mol, id); drag.orig[id] = { x: q.x, y: q.y }; });
+      } else drag.mode = (selMode === 'box' && !hb) ? 'box' : 'pan';
+    }
     else if (tool === 'bond') { if (ha || !hb) drag.mode = 'bond'; }
   });
   svg.addEventListener('pointermove', function (e) {
@@ -277,8 +341,12 @@
     if (drag.mode === 'pan') { view.x = drag.vx + dx; view.y = drag.vy + dy; render(); }
     else if (drag.mode === 'move') {
       if (!drag.cp) { checkpoint(); drag.cp = true; }
-      var w = wpos(e.clientX, e.clientY), a2 = C.getAtom(mol, drag.atomId);
-      if (a2) { a2.x = w.x - drag.ox; a2.y = w.y - drag.oy; } sel = { type: 'atom', id: drag.atomId }; render();
+      var w = wpos(e.clientX, e.clientY), ddx = w.x - drag.w.x, ddy = w.y - drag.w.y;
+      drag.group.forEach(function (id) { var q = C.getAtom(mol, id); if (q) { q.x = drag.orig[id].x + ddx; q.y = drag.orig[id].y + ddy; } });
+      if (drag.group.length === 1) sel = { atoms: drag.group.slice(), bonds: [] };
+      render();
+    } else if (drag.mode === 'box') {
+      drag.w2 = wpos(e.clientX, e.clientY); showRect(drag.w, drag.w2);
     } else if (drag.mode === 'bond') {
       var w2 = wpos(e.clientX, e.clientY), S = drag.atomId ? C.getAtom(mol, drag.atomId) : drag.w;
       var ang = Math.round(Math.atan2(w2.y - S.y, w2.x - S.x) / (Math.PI / 12)) * (Math.PI / 12);
@@ -294,6 +362,14 @@
     var d = drag; drag = null; showPreview(null);
     if (!d || cancelled) return;
     if (d.mode === 'move') { if (d.moved) changed(); else doTap(d); return; }
+    if (d.mode === 'box') {
+      if (!d.moved) { doTap(d); return; }
+      var x0 = Math.min(d.w.x, d.w2.x), x1 = Math.max(d.w.x, d.w2.x), y0 = Math.min(d.w.y, d.w2.y), y1 = Math.max(d.w.y, d.w2.y), ids = {};
+      sel = { atoms: [], bonds: [] };
+      mol.atoms.forEach(function (q) { if (q.x >= x0 && q.x <= x1 && q.y >= y0 && q.y <= y1) { sel.atoms.push(q.id); ids[q.id] = 1; } });
+      mol.bonds.forEach(function (k) { if (ids[k.a] && ids[k.b]) sel.bonds.push(k.id); });
+      selClean(); render(); if (sel) toast(sel.atoms.length + ' atoms selected'); return;
+    }
     if (d.mode === 'bond') {
       if (d.moved) commitDragBond(d); else if (d.atomId) tapBondOnAtom(d.atomId); else tapBondOnEmpty(d.w);
       return;
@@ -341,7 +417,7 @@
     return Promise.resolve();
   }
   function svgToPng(m, cb) {
-    var out = C.buildSVG(m, { color: settings.color, transparent: settings.transparent, scale: settings.scale });
+    var out = C.buildSVG(m, { color: settings.color, transparent: settings.transparent, scale: settings.scale, model: settings.view === 'ball' });
     var blob = new Blob([out.svg], { type: 'image/svg+xml;charset=utf-8' }), url = URL.createObjectURL(blob), img = new Image();
     img.onload = function () {
       var cv = document.createElement('canvas'); cv.width = out.width; cv.height = out.height;
@@ -355,9 +431,12 @@
   function openExport() {
     if (!mol.atoms.length) { toast('Draw something first'); return; }
     var body = el('div'), pv = el('div', { class: 'preview' });
-    pv.innerHTML = C.buildSVG(mol, { color: settings.color, transparent: false, scale: 1 }).svg; body.appendChild(pv);
+    pv.innerHTML = C.buildSVG(mol, { color: settings.color, transparent: false, scale: 1, model: settings.view === 'ball' }).svg; body.appendChild(pv);
     var fi = C.formulaInfo(mol), nameRow = el('div', { class: 'row' }), name = el('input', { type: 'text', value: fi.plain.replace(/[^\w]/g, '') || 'structure' });
     nameRow.appendChild(el('div', { class: 'grow' })); nameRow.firstChild.appendChild(name); body.appendChild(el('h4', null, 'File name')); body.appendChild(nameRow);
+    var rs0 = el('div', { class: 'row' }), vs = el('select', null, '<option value="skel">Skeletal formula</option><option value="ball">Ball and stick model</option>');
+    vs.value = settings.view; rs0.appendChild(el('span', null, 'Style')); rs0.appendChild(vs); body.appendChild(rs0);
+    vs.onchange = function () { settings.view = vs.value; lsSet(KEY_SET, settings); setView(settings.view); pv.innerHTML = C.buildSVG(mol, { color: settings.color, transparent: false, scale: 1, model: settings.view === 'ball' }).svg; };
     var r1 = el('div', { class: 'row' });
     var scale = el('select', null, '<option value="2">2\u00D7</option><option value="3">3\u00D7</option><option value="4">4\u00D7</option><option value="6">6\u00D7</option>');
     scale.value = String(settings.scale); scale.onchange = function () { settings.scale = +scale.value; lsSet(KEY_SET, settings); };
@@ -368,42 +447,76 @@
     var r2 = el('div', { class: 'row' });
     var bp = el('button', { class: 'accent' }, 'PNG image'), bs = el('button', null, 'SVG vector'), bm = el('button', null, 'MOL file'), bj = el('button', null, 'Editable (.json)');
     bp.onclick = function () { svgToPng(mol, function (b) { deliver(b, safeName(name.value) + '.png'); }); };
-    bs.onclick = function () { deliver(new Blob([C.buildSVG(mol, { color: settings.color, transparent: settings.transparent, scale: 1 }).svg], { type: 'image/svg+xml' }), safeName(name.value) + '.svg'); };
+    bs.onclick = function () { deliver(new Blob([C.buildSVG(mol, { color: settings.color, transparent: settings.transparent, scale: 1, model: settings.view === 'ball' }).svg], { type: 'image/svg+xml' }), safeName(name.value) + '.svg'); };
     bm.onclick = function () { deliver(new Blob([C.toMol(mol, name.value)], { type: 'chemical/x-mdl-molfile' }), safeName(name.value) + '.mol'); };
     bj.onclick = function () { deliver(new Blob([JSON.stringify({ app: 'molsketch', v: 1, mol: mol })], { type: 'application/json' }), safeName(name.value) + '.json'); };
     [bp, bs, bm, bj].forEach(function (b) { r2.appendChild(b); }); body.appendChild(r2);
     body.appendChild(el('p', { class: 'note' }, isNative() ?
-      'A share sheet opens: choose Files, Drive, Gallery or any app to keep or send the image.' : 'The file downloads to your browser\u2019s download folder.'));
+      'A share sheet opens: choose Files, Drive, Gallery or any app to keep or send the image. PNG and SVG are for sharing; to edit a drawing later, use Save (it goes to Library) or the Editable .json.' : 'The file downloads to your browser\u2019s download folder.'));
     openSheet('Export', body);
   }
 
   /* ---------- library (local storage) ---------- */
   function loadLib() { var l = lsGet(KEY_LIB, []); return Array.isArray(l) ? l : []; }
   function saveLib(l) { if (!lsSet(KEY_LIB, l)) toast('Storage is full \u2013 export a backup and delete old items'); }
-  function loadIntoCanvas(m) { mutate(function () { mol = m; sel = null; }); fitView(); }
+  function loadIntoCanvas(m, meta) {
+    sel = null; mutate(function () { mol = m; });
+    cur = meta ? { id: meta.id, name: meta.name } : { id: null, name: '' }; dirty = false; flushSave(); fitView();
+  }
+  function newDrawing() {
+    function go() { loadIntoCanvas(C.newMol(), null); toast('New drawing'); }
+    if (dirty && mol.atoms.length) confirmBox('Start a new drawing', 'You have unsaved changes. Start a new drawing anyway? (Undo can bring the old one back.)', 'New drawing', go); else go();
+  }
+  function saveDrawing(asNew) {
+    if (!mol.atoms.length) { toast('Nothing to save yet'); return; }
+    var lib = loadLib(), existing = null;
+    lib.forEach(function (x) { if (x.id === cur.id) existing = x; });
+    if (existing && !asNew) {
+      existing.mol = C.clone(mol); existing.t = Date.now(); saveLib(lib); dirty = false; flushSave(); render(); toast('Saved \u201C' + existing.name + '\u201D'); return;
+    }
+    askText(asNew ? 'Save as a new drawing' : 'Name this drawing', asNew ? (cur.name ? cur.name + ' copy' : '') : cur.name, 'Save', function (n) {
+      var l = loadLib(), same = null;
+      l.forEach(function (x) { if (x.name.toLowerCase() === n.toLowerCase()) same = x; });
+      function write() {
+        var l2 = loadLib(), it = null;
+        if (same) l2.forEach(function (x) { if (x.id === same.id) it = x; });
+        if (it) { it.mol = C.clone(mol); it.t = Date.now(); }
+        else { it = { id: Date.now().toString(36), name: n, t: Date.now(), mol: C.clone(mol) }; l2.push(it); }
+        saveLib(l2); cur = { id: it.id, name: it.name }; dirty = false; flushSave(); render(); toast('Saved \u201C' + it.name + '\u201D');
+      }
+      if (same) confirmBox('Replace drawing', 'A drawing named \u201C' + same.name + '\u201D already exists. Replace it?', 'Replace', write); else write();
+    });
+  }
   function openLibrary() {
     var body = el('div'), lib = loadLib();
-    var row = el('div', { class: 'row' }), nm = el('input', { type: 'text', placeholder: 'Name this drawing' }), sv = el('button', { class: 'accent' }, 'Save current');
-    var g = el('div', { class: 'grow' }); g.appendChild(nm); row.appendChild(g); row.appendChild(sv); body.appendChild(row);
-    sv.onclick = function () {
-      var n = nm.value.trim(); if (!n) { toast('Enter a name first'); return; }
-      if (!mol.atoms.length) { toast('Nothing to save'); return; }
-      var l = loadLib(), found = false;
-      l.forEach(function (it) { if (it.name === n) { it.mol = C.clone(mol); it.t = Date.now(); found = true; } });
-      if (!found) l.push({ id: Date.now().toString(36), name: n, t: Date.now(), mol: C.clone(mol) });
-      saveLib(l); toast(found ? 'Updated \u201C' + n + '\u201D' : 'Saved \u201C' + n + '\u201D'); openLibrary();
-    };
+    var row = el('div', { class: 'row' }), sv = el('button', { class: 'accent' }, 'Save current'), sa = el('button', null, 'Save as\u2026'), nw = el('button', null, 'New drawing');
+    sv.onclick = function () { closeSheet(); saveDrawing(false); };
+    sa.onclick = function () { closeSheet(); saveDrawing(true); };
+    nw.onclick = function () { closeSheet(); newDrawing(); };
+    row.appendChild(sv); row.appendChild(sa); row.appendChild(nw); body.appendChild(row);
+    body.appendChild(el('p', { class: 'note' }, 'Open a saved drawing to edit it, then press Save to update it. The canvas also autosaves on its own.'));
     body.appendChild(el('h4', null, 'Saved on this device (' + lib.length + ')'));
-    if (!lib.length) body.appendChild(el('p', { class: 'note' }, 'Nothing saved yet. Your current canvas is autosaved, and you can keep named copies here.'));
+    if (!lib.length) body.appendChild(el('p', { class: 'note' }, 'Nothing saved yet. Draw something, then press Save.'));
     lib.slice().sort(function (a, b) { return b.t - a.t; }).forEach(function (it) {
       var r = el('div', { class: 'lib-item' }), th = el('div', { class: 'thumb' }), meta = el('div', { class: 'meta' });
       th.innerHTML = C.buildSVG(it.mol, { transparent: true, scale: 1, pad: 12 }).svg;
-      meta.innerHTML = '<b></b><span></span>'; meta.firstChild.textContent = it.name;
+      meta.innerHTML = '<b></b><span></span>'; meta.firstChild.textContent = it.name + (it.id === cur.id ? ' (open)' : '');
       meta.lastChild.innerHTML = C.formulaInfo(it.mol).html + ' \u00B7 ' + new Date(it.t).toLocaleDateString();
-      var op = el('button', null, 'Open'), de = el('button', { class: 'danger' }, 'Delete');
-      op.onclick = function () { closeSheet(); loadIntoCanvas(C.clone(it.mol)); };
-      de.onclick = function () { confirmBox('Delete drawing', 'Delete \u201C' + it.name + '\u201D from this device?', 'Delete', function () { saveLib(loadLib().filter(function (x) { return x.id !== it.id; })); openLibrary(); }); };
-      r.appendChild(th); r.appendChild(meta); r.appendChild(op); r.appendChild(de); body.appendChild(r);
+      var op = el('button', { class: 'accent' }, 'Edit'), rn = el('button', null, 'Rename'), de = el('button', { class: 'danger' }, 'Delete');
+      op.onclick = function () { closeSheet(); loadIntoCanvas(C.clone(it.mol), it); toast('Opened \u201C' + it.name + '\u201D'); };
+      rn.onclick = function () {
+        askText('Rename drawing', it.name, 'Rename', function (n) {
+          var l = loadLib(); l.forEach(function (x) { if (x.id === it.id) x.name = n; }); saveLib(l);
+          if (cur.id === it.id) { cur.name = n; flushSave(); render(); } openLibrary();
+        });
+      };
+      de.onclick = function () {
+        confirmBox('Delete drawing', 'Delete \u201C' + it.name + '\u201D from this device?', 'Delete', function () {
+          saveLib(loadLib().filter(function (x) { return x.id !== it.id; })); if (cur.id === it.id) { cur.id = null; flushSave(); render(); } openLibrary();
+        });
+      };
+      var acts = el('div', { class: 'acts' }); acts.appendChild(op); acts.appendChild(rn); acts.appendChild(de);
+      meta.appendChild(acts); r.appendChild(th); r.appendChild(meta); body.appendChild(r);
     });
     body.appendChild(el('h4', null, 'Backup'));
     var br = el('div', { class: 'row' }), bk = el('button', null, 'Back up all'), rs = el('button', null, 'Restore / import file');
@@ -443,29 +556,38 @@
       l.appendChild(c); l.appendChild(document.createTextNode(label)); body.appendChild(l);
     }
     chk('Colour atoms (N blue, O red, \u2026)', 'color');
-    var r = el('div', { class: 'row' }), fit = el('button', null, 'Fit to screen'), imp = el('button', null, 'Open a file\u2026'), clr = el('button', { class: 'danger' }, 'Clear canvas');
+    var r = el('div', { class: 'row' }), nw = el('button', null, 'New drawing'), fit = el('button', null, 'Fit to screen'), imp = el('button', null, 'Open a file\u2026'), clr = el('button', { class: 'danger' }, 'Clear canvas');
+    nw.onclick = function () { closeSheet(); newDrawing(); };
     fit.onclick = function () { closeSheet(); fitView(); };
     imp.onclick = function () { $('#file').click(); };
     clr.onclick = function () {
       if (!mol.atoms.length) { closeSheet(); return; }
       confirmBox('Clear canvas', 'Remove everything from the canvas? You can still press Undo.', 'Clear', function () { sel = null; mutate(function () { mol = C.newMol(); }); fitView(); });
     };
-    r.appendChild(fit); r.appendChild(imp); r.appendChild(clr); body.appendChild(r);
+    r.appendChild(nw); r.appendChild(fit); r.appendChild(imp); r.appendChild(clr); body.appendChild(r);
     body.appendChild(el('h4', null, 'Gestures'));
-    body.appendChild(el('p', { class: 'note' }, 'Bond tool: drag from an atom or blank space (snaps to 15\u00B0). Tap an atom to grow a chain. Tap a bond to cycle single, double and triple. Two fingers pan and zoom.'));
+    body.appendChild(el('p', { class: 'note' }, 'Bond tool: drag from an atom or blank space (snaps to 15\u00B0). Tap an atom to grow a chain. Tap a bond to cycle single, double and triple. Select tool: tap, or switch to Box and drag to select an area; Select all, then Delete, removes the whole drawing. Two fingers pan and zoom.'));
     body.appendChild(el('h4', null, 'Storage'));
     body.appendChild(el('p', { class: 'note' }, 'Everything works offline. The canvas autosaves on this device, and named drawings live in the Library. Clearing app data or uninstalling deletes them, so use Library \u203A Back up all now and then.'));
     openSheet('Menu', body);
   }
 
+  function setView(v) {
+    settings.view = v; lsSet(KEY_SET, settings);
+    var bs = document.querySelectorAll('#viewseg button');
+    for (var i = 0; i < bs.length; i++) bs[i].className = bs[i].getAttribute('data-v') === v ? 'on' : '';
+    render();
+  }
   /* ---------- wire up ---------- */
   $('#b-undo').onclick = undo; $('#b-redo').onclick = redo;
-  $('#b-lib').onclick = openLibrary; $('#b-export').onclick = openExport; $('#b-more').onclick = openMenu;
+  $('#b-save').onclick = function () { saveDrawing(false); }; $('#b-lib').onclick = openLibrary; $('#b-export').onclick = openExport; $('#b-more').onclick = openMenu;
+  Array.prototype.forEach.call(document.querySelectorAll('#viewseg button'), function (b) { b.onclick = function () { setView(b.getAttribute('data-v')); toast(b.getAttribute('data-v') === 'ball' ? 'Ball and stick view (hydrogens shown)' : 'Skeletal view'); }; });
   $('#b-zin').onclick = function () { zoomBy(1.25); }; $('#b-zout').onclick = function () { zoomBy(0.8); }; $('#b-fit').onclick = fitView;
 
   (function init() {
     var s = lsGet(KEY_SET, null); if (s) for (var k in s) settings[k] = s[k];
-    var cur = lsGet(KEY_CUR, null); if (cur && cur.atoms && cur.bonds) mol = cur;
-    buildTools(); buildOpts(); fitView();
+    var saved = lsGet(KEY_CUR, null); if (saved && saved.atoms && saved.bonds) mol = saved;
+    var meta = lsGet(KEY_META, null); if (meta) { cur = { id: meta.id || null, name: meta.name || '' }; dirty = !!meta.dirty; }
+    buildTools(); buildOpts(); setView(settings.view || 'skel'); fitView();
   })();
 })();

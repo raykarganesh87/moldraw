@@ -180,15 +180,16 @@
     });
     return info;
   }
-  function bondMarkup(m, k, info, colorOn) {
+  function bondMarkup(m, k, info, colorOn, spread) {
+    var S = spread || 1;
     var A = getAtom(m, k.a), B = getAtom(m, k.b); if (!A || !B) return '';
     var dx = B.x - A.x, dy = B.y - A.y, d = Math.hypot(dx, dy); if (d < 1) return '';
     var ux = dx / d, uy = dy / d, px = -uy, py = ux;
     var cA = colorOn ? (COLORS[A.el] || '#111') : '#111', cB = colorOn ? (COLORS[B.el] || '#111') : '#111';
     var iA = info[A.id], iB = info[B.id], clipA = iA.show ? CLIP : 0, clipB = iB.show ? CLIP : 0;
-    function seg(off, sa, sb) {
+    function seg(off, sa, sb, w) {
       return ln(A.x + ux * (clipA + sa) + px * off, A.y + uy * (clipA + sa) + py * off,
-        B.x - ux * (clipB + sb) + px * off, B.y - uy * (clipB + sb) + py * off, cA, cB);
+        B.x - ux * (clipB + sb) + px * off, B.y - uy * (clipB + sb) + py * off, cA, cB, w);
     }
     if (k.s === 1) {
       var sx = A.x + ux * clipA, sy = A.y + uy * clipA, ex = B.x - ux * clipB, ey = B.y - uy * clipB;
@@ -203,15 +204,15 @@
       }
       return out;
     }
-    if (k.o === 1) return seg(0, 0, 0);
-    if (k.o === 3) return seg(0, 0, 0) + seg(5.5, 0, 0) + seg(-5.5, 0, 0);
+    if (k.o === 1) return seg(0, 0, 0, k.w ? 4.8 : 0);
+    if (k.o === 3) return seg(0, 0, 0) + seg(5.5 * S, 0, 0) + seg(-5.5 * S, 0, 0);
     var sum = 0, j;
     for (j = 0; j < iA.nb.length; j++) if (iA.nb[j].id !== B.id) sum += Math.sign(ux * (iA.nb[j].y - A.y) - uy * (iA.nb[j].x - A.x));
     for (j = 0; j < iB.nb.length; j++) if (iB.nb[j].id !== A.id) sum += Math.sign(ux * (iB.nb[j].y - B.y) - uy * (iB.nb[j].x - B.x));
     var sym = sum === 0 || (iA.show && iA.nb.length === 1) || (iB.show && iB.nb.length === 1);
-    if (sym) return seg(3.3, 0, 0) + seg(-3.3, 0, 0);
+    if (sym) return seg(3.3 * S, 0, 0) + seg(-3.3 * S, 0, 0);
     var sh = Math.min(8, d * 0.18);
-    return seg(0, 0, 0) + seg((sum > 0 ? 1 : -1) * 6.5, sh, sh);
+    return seg(0, 0, 0) + seg((sum > 0 ? 1 : -1) * 6.5 * S, sh, sh);
   }
   function atomMarkup(a, inf, colorOn) {
     if (!inf.show) return '';
@@ -231,8 +232,95 @@
     }
     return s;
   }
+
+  /* ---- ball & stick model ---- */
+  var CPK = { C: '#555a5f', H: '#f4f4f4', N: '#3050f8', O: '#ff2a2a', S: '#e6c200', P: '#ff8000', F: '#90e050', Cl: '#1ff01f',
+    Br: '#a62929', I: '#940094', B: '#ffb5b5', Si: '#f0c8a0', Se: '#ffa100' };
+  var RAD = { C: 12, H: 7.5, N: 11.5, O: 11, S: 15, P: 14, F: 10, Cl: 14, Br: 16, I: 18, B: 12, Si: 15, Se: 16 };
+  var HB = 28; // C-H stick length in the model view
+  function mix(hex, t, to) {
+    var a = parseInt(hex.slice(1), 16), b = parseInt(to.slice(1), 16), out = 0, sh;
+    for (sh = 16; sh >= 0; sh -= 8) { var x = (a >> sh) & 255, y = (b >> sh) & 255; out |= Math.round(x + (y - x) * t) << sh; }
+    return '#' + ('000000' + out.toString(16)).slice(-6);
+  }
+  function hAtoms(m) {
+    var out = [];
+    m.atoms.forEach(function (a) {
+      var h = implicitH(m, a); if (!h) return;
+      var angs = neighbors(m, a.id).map(function (id) { return getAtom(m, id); }).filter(Boolean)
+        .map(function (n) { return Math.atan2(n.y - a.y, n.x - a.x); }).sort(function (p, q) { return p - q; });
+      var start = -Math.PI / 2, gap = 2 * Math.PI, i;
+      if (angs.length) {
+        gap = -1;
+        for (i = 0; i < angs.length; i++) {
+          var a0 = angs[i], a1 = i + 1 < angs.length ? angs[i + 1] : angs[0] + 2 * Math.PI;
+          if (a1 - a0 > gap) { gap = a1 - a0; start = a0; }
+        }
+      }
+      for (i = 0; i < h; i++) {
+        var ang = angs.length ? start + gap * (i + 1) / (h + 1) : start + gap * i / h;
+        out.push({ x: a.x + HB * Math.cos(ang), y: a.y + HB * Math.sin(ang), from: a });
+      }
+    });
+    return out;
+  }
+  function modelMarkup(m) {
+    var hs = hAtoms(m), defs = '', used = {}, info = atomInfo(m), id;
+    for (id in info) info[id].show = false;
+    function grad(e) {
+      if (used[e]) return; used[e] = 1; var c = CPK[e] || '#c08cd0';
+      defs += '<radialGradient id="mb-' + e + '" cx="35%" cy="30%" r="75%"><stop offset="0" stop-color="' + mix(c, 0.6, '#ffffff') + '"/><stop offset="0.55" stop-color="' + c +
+        '"/><stop offset="1" stop-color="' + mix(c, 0.5, '#000000') + '"/></radialGradient>';
+    }
+    var sticks = '';
+    m.bonds.forEach(function (k) { var k2 = {}; for (var p in k) k2[p] = k[p]; k2.w = 0; sticks += bondMarkup(m, k2, info, false, 1.5); });
+    hs.forEach(function (h) { sticks += ln(h.from.x, h.from.y, h.x, h.y, '#111', '#111'); });
+    var dark = sticks.replace(/#111/g, '#3c4144'), light = sticks.replace(/#111/g, '#cfd4d7');
+    var out = '<g fill="none" stroke-linecap="round" stroke-width="5.6">' + dark + '</g><g fill="none" stroke-linecap="round" stroke-width="3.2">' + light + '</g>';
+    function ball(x, y, e) {
+      grad(e); return '<circle cx="' + f(x) + '" cy="' + f(y) + '" r="' + (RAD[e] || 12) + '" fill="url(#mb-' + e + ')" stroke="rgba(0,0,0,.28)" stroke-width="0.8"/>';
+    }
+    hs.forEach(function (h) { out += ball(h.x, h.y, 'H'); });
+    m.atoms.forEach(function (a) {
+      out += ball(a.x, a.y, a.el);
+      var q = a.q || 0;
+      if (q) out += '<text x="' + f(a.x + (RAD[a.el] || 12) - 1) + '" y="' + f(a.y - (RAD[a.el] || 12) + 3) + '" fill="#10262a" stroke="none" font-family="Arial, Helvetica, sans-serif" font-size="14" font-weight="700">' +
+        (Math.abs(q) > 1 ? Math.abs(q) : '') + (q > 0 ? '+' : '\u2212') + '</text>';
+    });
+    return '<defs>' + defs + '</defs>' + out;
+  }
+
+  /* ---- chair / boat templates ---- */
+  function templateCoords(key) {
+    var i, P, front = 0;
+    if (key === 'boat') {
+      // bow, back-left, back-right, stern, front-right, front-left (hand-placed, y down)
+      P = [[-1.7, -0.5], [-0.6, -0.1], [0.6, -0.1], [1.7, -0.5], [0.7, 0.7], [-0.7, 0.7]]; front = 4;
+    } else {
+      var R = 1.45, gam = 30 * Math.PI / 180, beta = 1.05, pts = [];
+      for (i = 0; i < 6; i++) {
+        var th = i * Math.PI / 3, z = ((i % 2) ? -1 : 1) * 0.4 * (key === 'chairf' ? -1 : 1), x = R * Math.cos(th), y = R * Math.sin(th);
+        pts.push({ x: x * Math.cos(beta) - y * Math.sin(beta), d: x * Math.sin(beta) + y * Math.cos(beta), z: z });
+      }
+      P = pts.map(function (p) { return [p.x, -(p.z * Math.cos(gam) + p.d * Math.sin(gam))]; });
+      var fd = 1e9;
+      for (i = 0; i < 6; i++) { var dd = (pts[i].d + pts[(i + 1) % 6].d) / 2; if (dd < fd - 1e-9) { fd = dd; front = i; } }
+    }
+    var tot = 0, cx = 0, cy = 0;
+    for (i = 0; i < 6; i++) { var q = P[(i + 1) % 6]; tot += Math.hypot(q[0] - P[i][0], q[1] - P[i][1]); cx += P[i][0] / 6; cy += P[i][1] / 6; }
+    var sc = L / (tot / 6);
+    return { pts: P.map(function (p) { return [(p[0] - cx) * sc, (p[1] - cy) * sc]; }), bold: front };
+  }
+  function templateFree(m, key, x, y) {
+    var t = templateCoords(key), ids = [], i;
+    for (i = 0; i < 6; i++) ids.push(addAtom(m, x + t.pts[i][0], y + t.pts[i][1], 'C').id);
+    for (i = 0; i < 6; i++) { var b = addBond(m, ids[i], ids[(i + 1) % 6], 1, 0); if (i === t.bold) b.w = 1; }
+    return ids;
+  }
+
   function markup(m, opts) {
-    opts = opts || {}; var info = atomInfo(m), s = '<g fill="none" stroke="#111" stroke-width="2" stroke-linecap="round">';
+    opts = opts || {}; if (opts.model) return modelMarkup(m);
+    var info = atomInfo(m), s = '<g fill="none" stroke="#111" stroke-width="2" stroke-linecap="round">';
     m.bonds.forEach(function (k) { s += bondMarkup(m, k, info, opts.color); });
     s += '</g>';
     m.atoms.forEach(function (a) { s += atomMarkup(a, info[a.id], opts.color); });
@@ -246,10 +334,10 @@
     return { x: x0 - pad, y: y0 - pad, w: x1 - x0 + 2 * pad, h: y1 - y0 + 2 * pad };
   }
   function buildSVG(m, o) {
-    o = o || {}; var b = bbox(m, o.pad == null ? 30 : o.pad), sc = o.scale || 1;
+    o = o || {}; var b = bbox(m, (o.pad == null ? 30 : o.pad) + (o.model ? 16 : 0)), sc = o.scale || 1;
     var bg = o.transparent ? '' : '<rect x="' + f(b.x) + '" y="' + f(b.y) + '" width="' + f(b.w) + '" height="' + f(b.h) + '" fill="#ffffff"/>';
     return { svg: '<svg xmlns="http://www.w3.org/2000/svg" width="' + Math.round(b.w * sc) + '" height="' + Math.round(b.h * sc) + '" viewBox="' +
-      f(b.x) + ' ' + f(b.y) + ' ' + f(b.w) + ' ' + f(b.h) + '">' + bg + markup(m, { color: o.color }) + '</svg>',
+      f(b.x) + ' ' + f(b.y) + ' ' + f(b.w) + ' ' + f(b.h) + '">' + bg + markup(m, { color: o.color, model: o.model }) + '</svg>',
       width: Math.round(b.w * sc), height: Math.round(b.h * sc) };
   }
 
@@ -306,7 +394,7 @@
     addAtom: addAtom, addBond: addBond, bondBetween: bondBetween, removeAtom: removeAtom, removeBond: removeBond,
     neighbors: neighbors, bondSum: bondSum, atomAt: atomAt, bondAt: bondAt, implicitH: implicitH, formulaInfo: formulaInfo,
     gapAngle: gapAngle, ringFree: ringFree, ringOnAtom: ringOnAtom, ringOnBond: ringOnBond, markup: markup, bbox: bbox,
-    buildSVG: buildSVG, toMol: toMol, fromMol: fromMol
+    buildSVG: buildSVG, toMol: toMol, fromMol: fromMol, templateCoords: templateCoords, templateFree: templateFree
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.Chem = api;
 })(typeof window !== 'undefined' ? window : this);
